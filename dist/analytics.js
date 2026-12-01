@@ -1,4 +1,7 @@
-/* Wayfinder optional analytics. No Google request is made before an affirmative choice. */
+/* Wayfinder analytics. On by default, except that a browser with a European time zone (EEA, UK or
+   Switzerland), or with no readable time zone or storage, is asked first and makes no Google request
+   until the visitor accepts. A saved decline never expires. Global Privacy Control, automated browsers
+   and browsers marked internal with ?qa=1 (undone with ?qa=0) are never counted. */
 (() => {
   'use strict';
   if (window.wayfinderAnalytics) return;
@@ -6,17 +9,41 @@
   const key = 'wayfinder.analytics-consent.v1';
   const lifetime = 180 * 24 * 60 * 60 * 1000;
   const production = ['wayfinder.josephnewelldesign.com', 'foxhollowgames.github.io'].includes(location.hostname);
-  const verification = new URLSearchParams(location.search).get('analytics_debug') === '1';
+  const params = new URLSearchParams(location.search);
+  const verification = params.get('analytics_debug') === '1';
   const collectionMode = 'enabled'; // 'enabled', 'verification', or 'paused'.
-  const eligible = production && collectionMode !== 'paused' && (collectionMode === 'enabled' || verification) && (!navigator.webdriver || verification);
+  const eligible = production && collectionMode !== 'paused' && (collectionMode === 'enabled' || verification) && !navigator.webdriver && navigator.globalPrivacyControl !== true && !isInternal();
+  const askFirst = needsPermission();
   let loaded = false;
+  let storageBlocked = false;
   let choice = readChoice();
-  window['ga-disable-' + id] = choice !== 'accepted' || !eligible;
+  window['ga-disable-' + id] = !isOn();
 
-  function readChoice() {
+  function isInternal() {
+    const internalKey = 'wayfinder.analytics-internal';
+    const qa = params.get('qa');
     try {
-      const saved = JSON.parse(localStorage.getItem(key));
-      return saved && saved.expires > Date.now() && ['accepted', 'declined'].includes(saved.value) ? saved.value : null;
+      if (qa === '1') localStorage.setItem(internalKey, '1');
+      if (qa === '0') localStorage.removeItem(internalKey);
+      return params.has('qa') || localStorage.getItem(internalKey) === '1';
+    } catch { return params.has('qa'); }
+  }
+  function needsPermission() {
+    let zone = '';
+    try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* Unknown: ask. */ }
+    return !zone || /^(?:Europe\/|Arctic\/|Atlantic\/(?:Reykjavik|Canary|Madeira|Azores|Faroe)|Africa\/Ceuta|Asia\/(?:Nicosia|Famagusta)|Indian\/(?:Reunion|Mayotte)|America\/(?:Guadeloupe|Martinique|Cayenne|Marigot|St_Barthelemy|Miquelon))/.test(zone);
+  }
+  function isOn() {
+    return eligible && (choice === 'accepted' || (choice === null && !askFirst && !storageBlocked));
+  }
+  function asking() { return eligible && choice === null && !isOn(); }
+  function readChoice() {
+    let raw;
+    try { raw = localStorage.getItem(key); } catch { storageBlocked = true; return null; }
+    try {
+      const saved = JSON.parse(raw);
+      if (saved && saved.value === 'declined') return 'declined';
+      return saved && saved.value === 'accepted' && saved.expires > Date.now() ? 'accepted' : null;
     } catch { return null; }
   }
   function clearCookies() {
@@ -29,13 +56,13 @@
     }
   }
   function start() {
-    if (loaded || choice !== 'accepted' || !eligible) return;
+    if (loaded || !isOn()) return;
     loaded = true;
     window['ga-disable-' + id] = false;
     window.dataLayer = window.dataLayer || [];
     window.gtag = function () { window.dataLayer.push(arguments); };
     const gtag = window.gtag;
-    // Basic consent mode: the Google library only exists after consent.
+    // Basic consent mode: the Google library only exists when this visitor may be counted.
     gtag('consent', 'default', { analytics_storage: 'granted', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
     gtag('set', 'ads_data_redaction', true);
     const sections = { bible: 'Bible', 'book-of-mormon': 'Book of Mormon', 'doctrine-and-covenants': 'Doctrine and Covenants', timeline: 'Timeline' };
@@ -70,11 +97,12 @@
   }
   function save(value) {
     choice = value;
-    try { localStorage.setItem(key, JSON.stringify({ value, expires: Date.now() + lifetime })); } catch { /* A choice still applies to this page if storage is unavailable. */ }
+    let saved = true;
+    try { localStorage.setItem(key, JSON.stringify({ value, expires: Date.now() + lifetime })); } catch { saved = false; /* A choice still applies to this page if storage is unavailable. */ }
     if (value === 'declined') {
       window['ga-disable-' + id] = true;
       clearCookies();
-      if (loaded) { location.reload(); return; }
+      if (loaded && saved) { location.reload(); return; }
     } else start();
     show(false, true);
   }
@@ -103,7 +131,16 @@
   const panel = document.createElement('section');
   panel.id = 'wf-analytics-panel';
   panel.setAttribute('aria-labelledby', 'wf-analytics-title');
-  panel.innerHTML = `<h2 id="wf-analytics-title">Optional analytics</h2><p>With your permission, Wayfinder uses Google Analytics cookies to understand visits to the home page, each volume, and the timeline. Google receives a browser identifier and basic visit information, and processes your IP address to deliver the service.</p><p>We do not send search text, chapters read, URL queries or fragments, or referring page addresses. Advertising features are disabled. Google Analytics may also record basic session and engagement information.</p><p>Your choice is saved in this browser for six months. You can decline and still use everything, or change your choice here at any time. Declining stops future collection; it does not erase data already sent.</p><p><a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google privacy policy</a></p>`;
+  panel.innerHTML = `<h2 id="wf-analytics-title">Analytics</h2><p>Wayfinder uses Google Analytics cookies to understand visits to the home page, each volume, and the timeline. Google receives a browser identifier and basic visit information, and processes your IP address to deliver the service.</p><p>We do not send search text, chapters read, URL queries or fragments, or referring page addresses. Advertising features are disabled. Google Analytics may also record basic session and engagement information.</p><p>Visits are counted unless you decline. If your browser's time zone is in Europe, we ask first and count visits only if you accept. Browsers that send Global Privacy Control are never counted.</p><p>You can decline and still use everything, or change your choice here at any time. A decline stays saved in this browser; an acceptance lasts six months. Declining stops future collection; it does not erase data already sent.</p><p><a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google privacy policy</a></p>`;
+  // Says what applies to this browser right now.
+  const status = document.createElement('p');
+  status.setAttribute('aria-live', 'polite');
+  panel.append(status);
+  function statusText() {
+    if (!eligible) return 'This browser is not counted.';
+    if (isOn()) return 'Your visits are being counted.';
+    return choice === 'declined' ? 'You declined. Your visits are not counted.' : 'May we count your visits? Nothing is sent to Google unless you accept.';
+  }
   const accept = document.createElement('button');
   accept.type = 'button'; accept.textContent = 'Accept analytics'; accept.addEventListener('click', () => save('accepted'));
   const decline = document.createElement('button');
@@ -131,6 +168,7 @@
   }
   function show(open, moveFocus = false) {
     panel.hidden = !open;
+    status.textContent = statusText();
     settings.hidden = choice !== null && menuItem !== null;
     for (const trigger of [settings, menuItem]) if (trigger) trigger.setAttribute('aria-expanded', String(open));
     if (!moveFocus) return;
@@ -140,18 +178,18 @@
   settings.addEventListener('click', () => show(panel.hidden, true));
   panel.addEventListener('keydown', event => { if (event.key === 'Escape') show(false, true); });
   document.body.append(settings, panel);
-  show(choice === null);
+  show(asking());
   window.addEventListener('storage', event => {
     if (event.key !== key && event.key !== null) return;
     choice = readChoice();
-    if (choice !== 'accepted') {
+    if (!isOn()) {
       window['ga-disable-' + id] = true;
       clearCookies();
       if (loaded) location.reload();
     } else start();
-    show(choice === null);
+    show(asking());
   });
   window.wayfinderAnalytics = Object.freeze({ openChoices() { show(true, true); } });
-  if (choice !== 'accepted') clearCookies();
+  if (!isOn()) clearCookies();
   start();
 })();
